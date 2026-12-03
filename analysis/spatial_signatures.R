@@ -2,26 +2,38 @@ library(Seurat)
 library(qs2)
 
 # plot_spatial_signatures
-# Purpose: Map individual Xenium transcripts by their assigned signature type.
-# Returns: A ggplot with transcript coordinates and a group legend, faceted by image when needed.
-plot_spatial_signatures <- function(seurat, images = SeuratObject::Images(seurat),
+# Purpose: Map individual Xenium transcripts for the selected cell-type signatures.
+# Returns: A ggplot with transcript coordinates and a cell-type legend, faceted by image when needed.
+plot_spatial_signatures <- function(seurat, signatures = spatial_signatures,
+                                    cell_types = names(signatures),
+                                    images = SeuratObject::Images(seurat),
                                     point_size = 0.25, alpha = 0.65, reverse_y = TRUE,
-                                    assigned_types = spatial_signature_types,
                                     color_table = spatial_signature_colors) {
   available_images <- SeuratObject::Images(seurat)
   if (!length(images) || !all(images %in% available_images)) {
     stop("Select at least one spatial image present in the Seurat object.")
   }
 
-  type_names <- names(assigned_types)
-  if (!is.list(assigned_types) || !length(assigned_types) || is.null(type_names) ||
-      anyNA(type_names) || any(!nzchar(type_names)) || anyDuplicated(type_names) ||
-      "Shared" %in% type_names) {
-    stop("assigned_types must be a named list with unique type names. Shared is reserved for overlapping genes.")
+  signature_names <- names(signatures)
+  if (!is.list(signatures) || !length(signatures) || is.null(signature_names) ||
+      anyNA(signature_names) || any(!nzchar(signature_names)) ||
+      anyDuplicated(signature_names) || "Shared" %in% signature_names) {
+    stop("signatures must be a named list with unique cell-type labels. Shared is reserved for overlapping genes.")
   }
-  unknown <- setdiff(unlist(assigned_types, use.names = FALSE), names(spatial_signatures))
-  if (length(unknown)) {
-    stop("Unknown signatures: ", paste(unknown, collapse = ", "))
+  if (!is.character(cell_types) || !length(cell_types) || anyNA(cell_types)) {
+    stop("cell_types must be a nonempty character vector of signature labels.")
+  }
+  unknown <- setdiff(cell_types, signature_names)
+  if (length(unknown)) stop("Unknown signature labels: ", paste(unknown, collapse = ", "))
+
+  cell_types <- unique(cell_types)
+  selected <- signatures[cell_types]
+  valid_genes <- vapply(selected, function(genes) {
+    is.character(genes) && !anyNA(genes) && all(nzchar(genes))
+  }, logical(1))
+  if (!all(valid_genes)) {
+    stop("These signatures must contain character vectors of gene names: ",
+         paste(cell_types[!valid_genes], collapse = ", "))
   }
 
   # Accept a named color vector or a data frame with type and color columns.
@@ -33,17 +45,17 @@ plot_spatial_signatures <- function(seurat, images = SeuratObject::Images(seurat
       anyDuplicated(names(color_table)) || anyNA(color_table) || any(!nzchar(color_table))) {
     stop("color_table must be a named color vector or a data frame with type and color columns.")
   }
-  missing_colors <- setdiff(type_names, names(color_table))
+  missing_colors <- setdiff(cell_types, names(color_table))
   if (length(missing_colors)) {
-    stop("Missing colors for: ", paste(missing_colors, collapse = ", "))
+    fallback <- grDevices::hcl.colors(length(missing_colors), palette = "Dynamic")
+    color_table[missing_colors] <- fallback
   }
   if (!"Shared" %in% names(color_table)) color_table["Shared"] <- "#767676"
 
-  genes_by_type <- lapply(assigned_types, function(signature_names) {
-    unique(unlist(spatial_signatures[signature_names], use.names = FALSE))
-  })
+  genes_by_type <- lapply(selected, unique)
   genes <- unlist(genes_by_type, use.names = FALSE)
-  types <- rep(type_names, lengths(genes_by_type))
+  types <- rep(cell_types, lengths(genes_by_type))
+  # A transcript from a gene shared by selected signatures is drawn once.
   types[genes %in% genes[duplicated(genes)]] <- "Shared"
   type_by_gene <- setNames(types[!duplicated(genes)], unique(genes))
 
@@ -72,10 +84,11 @@ plot_spatial_signatures <- function(seurat, images = SeuratObject::Images(seurat
             call. = FALSE)
   }
 
-  colors <- color_table[names(color_table) %in% transcripts$assigned_type]
+  legend_types <- intersect(c(cell_types, "Shared"), transcripts$assigned_type)
+  colors <- color_table[legend_types]
   plot <- ggplot2::ggplot(transcripts, ggplot2::aes(x, y, colour = assigned_type)) +
     ggplot2::geom_point(size = point_size, alpha = alpha, show.legend = TRUE) +
-    ggplot2::scale_colour_manual(values = colors, limits = names(colors), name = "Assigned type") +
+    ggplot2::scale_colour_manual(values = colors, limits = names(colors), name = "Cell type") +
     ggplot2::guides(colour = ggplot2::guide_legend(override.aes = list(size = 3, alpha = 1))) +
     ggplot2::coord_fixed() +
     ggplot2::theme_void()
@@ -159,19 +172,17 @@ spatial_signatures <- list(
   )
 )
 
-# Map each plotted type to one or more names in spatial_signatures.
-spatial_signature_types <- list(
-  REVs = "REVs",
-  cBEC_1 = "cBEC_1",
-  Endothelial_Cells = "Endothelial_Cells",
-  Immune = c("Macrophage_senescent", "Microglia_LipoDAM_1",
-             "Microglia_LipoDAM_2", "Neutrophiles", "NK", "gdT", "TEX")
-)
-
+# Warm vascular hues and cool immune hues, with a distinct color per signature.
 spatial_signature_colors <- c(
   REVs = "#8F2344",
   cBEC_1 = "#D65A22",
   Endothelial_Cells = "#D64A8C",
-  Immune = "#2166AC",
+  Macrophage_senescent = "#173B75",
+  Microglia_LipoDAM_1 = "#2866BC",
+  Microglia_LipoDAM_2 = "#1A92B4",
+  Neutrophiles = "#007D79",
+  NK = "#544AA0",
+  gdT = "#7653B5",
+  TEX = "#5E83A5",
   Shared = "#767676"
 )

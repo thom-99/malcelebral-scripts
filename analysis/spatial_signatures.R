@@ -97,6 +97,68 @@ plot_spatial_signatures <- function(seurat, signatures = spatial_signatures,
   plot
 }
 
+# attach_signature_transcripts
+# Purpose: Import Xenium molecules inside the selected cores' centroid bounding boxes.
+# Returns: The Seurat object with a signature transcript layer on each selected image.
+attach_signature_transcripts <- function(seurat, plate_dirs, signatures = spatial_signatures,
+                                         cell_types = names(signatures), min_qv = 20) {
+  unknown <- setdiff(cell_types, names(signatures))
+  if (length(unknown)) stop("Unknown signature labels: ", paste(unknown, collapse = ", "))
+  genes <- unique(unlist(signatures[cell_types], use.names = FALSE))
+  if (!length(genes)) stop("Select at least one signature containing genes.")
+
+  metadata <- seurat[[]]
+  images <- SeuratObject::Images(seurat)
+  if (!length(images) || !all(c("plate", "plate_core_id") %in% names(metadata))) {
+    stop("The Seurat subset needs spatial images and plate and plate_core_id metadata.")
+  }
+
+  for (image in images) {
+    fov <- seurat[[image]]
+    centroids <- SeuratObject::GetTissueCoordinates(fov, which = "centroids")
+    centroids <- centroids[centroids$cell %in% rownames(metadata), , drop = FALSE]
+    if (!nrow(centroids)) next
+
+    plate <- unique(as.character(metadata[centroids$cell, "plate"]))
+    if (length(plate) != 1L || is.na(plate)) {
+      stop("Could not identify one plate for image ", image, ".")
+    }
+    directory <- unname(plate_dirs[plate])
+    if (length(directory) != 1L || is.na(directory) || !nzchar(directory)) {
+      stop("Set the Xenium output directory for ", plate, ".")
+    }
+    path <- file.path(directory, "transcripts.parquet")
+    if (!file.exists(path)) stop("Xenium transcript file unavailable: ", path)
+
+    core_ids <- metadata[centroids$cell, "plate_core_id"]
+    valid <- is.finite(centroids$x) & is.finite(centroids$y) & !is.na(core_ids)
+    if (!any(valid)) stop("No finite core centroid coordinates for image ", image, ".")
+
+    # Query the union of per-core boxes so intervening tissue is left out.
+    cores <- split(centroids[valid, , drop = FALSE], core_ids[valid], drop = TRUE)
+    boxes <- lapply(cores, function(core) {
+      rlang::expr(x_location >= !!min(core$x) & x_location <= !!max(core$x) &
+                  y_location >= !!min(core$y) & y_location <= !!max(core$y))
+    })
+    inside <- Reduce(function(left, right) rlang::expr((!!left) | (!!right)), boxes)
+    points <- arrow::open_dataset(path, format = "parquet") |>
+      dplyr::filter(qv >= min_qv, feature_name %in% genes, !!inside) |>
+      dplyr::select(x = x_location, y = y_location, gene = feature_name) |>
+      dplyr::collect() |>
+      as.data.frame()
+
+    if (!nrow(points)) {
+      warning("No matching transcripts inside selected core bounds for ", image,
+              ". Check that the Seurat centroids use Xenium plate coordinates in microns.",
+              call. = FALSE)
+      next
+    }
+    fov[["transcripts"]] <- SeuratObject::CreateMolecules(points)
+    seurat[[image]] <- fov
+  }
+  seurat
+}
+
 # Xenium gene signatures copied from signatures.R for spatial plotting.
 spatial_signatures <- list(
   Macrophage_senescent = c(
@@ -186,3 +248,27 @@ spatial_signature_colors <- c(
   TEX = "#5E83A5",
   Shared = "#767676"
 )
+
+# Run the selected-core plot when this file is executed with Rscript.
+if (sys.nframe() == 0L) {
+  seurat <- qs_read("data/xenium_processed.qs2")
+  keep <- c("Plate2_31", "Plate2_21", "Plate2_39", "Plate1_31", "Plate1_34")
+  missing_cores <- setdiff(keep, seurat$plate_core_id)
+  if (length(missing_cores)) {
+    stop("Selected cores were not found: ", paste(missing_cores, collapse = ", "))
+  }
+  seurat_filtered <- subset(seurat, subset = plate_core_id %in% keep)
+
+  # Set XENIUM_PLATE1_DIR to the Plate 1 output folder before running.
+  plate_dirs <- c(
+    Plate1 = Sys.getenv("XENIUM_PLATE1_DIR","/mnt/storage-data0/federico.tenedini/data/spatial/xenium_Pl1/Plate1"),
+    Plate2 = Sys.getenv("XENIUM_PLATE2_DIR","/mnt/storage-data0/federico.tenedini/data/spatial/xenium_Pl2/Plate2"))
+  cell_types <- names(spatial_signatures)
+  seurat_filtered <- attach_signature_transcripts(seurat_filtered, plate_dirs,
+                                                  spatial_signatures, cell_types)
+  plot <- plot_spatial_signatures(seurat_filtered, spatial_signatures, cell_types)
+
+  dir.create("img/descriptive", recursive = TRUE, showWarnings = FALSE)
+  ggplot2::ggsave("img/descriptive/spatial_signatures.png", plot,
+                  width = 12, height = 7, dpi = 300)
+}

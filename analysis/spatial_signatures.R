@@ -1,14 +1,42 @@
+# Spatial transcript signature plots
+#
+# Plot the positions of individual Xenium transcripts for marker sets you choose.
+# Each core can have its own zoomed panel, labeled with its ID and endotype.
+# See at the bottom for example usage.
+#
+# What you need:
+# - A Seurat object with Xenium images, cell centroids, and metadata identifying
+#   the plate and core of each cell. The default names are plate and plate_core_id.
+#   Set plate_column and core_column to use different names. Endotype labels are
+#   optional and use endotype_column (default: endotype).
+# - Each plate's Xenium output folder with transcripts.parquet. The file needs
+#   x_location, y_location, feature_name, and qv columns. Skip the import when
+#   the object already contains the transcript coordinates you want to plot.
+# - A named list of marker genes. Each list name becomes a plot label.
+# - R packages from the project Pixi environment, including Arrow for import.
+#
+# Cell centroids and transcripts must use the same plate coordinates in microns.
+# In an interactive R session, source this file and follow Example usage below.
+
 library(Seurat)
 library(qs2)
+library(ggplot2)
 
 # plot_spatial_signatures
-# Purpose: Map individual Xenium transcripts for the selected cell-type signatures.
-# Returns: A ggplot with transcript coordinates and a cell-type legend, faceted by image when needed.
+# Purpose: Plot individual transcripts for the marker sets you select.
+# Inputs: A Seurat object with molecule coordinates, a named list of markers
+#         (signatures), and the list names to plot (cell_types). Core panels also
+#         use core_column and show labels from endotype_column when available.
+#         Set endotype_column = NULL to show only the core ID.
+# Returns: A ggplot with a shared legend and panels by image or core.
 plot_spatial_signatures <- function(seurat, signatures = spatial_signatures,
                                     cell_types = names(signatures),
                                     images = SeuratObject::Images(seurat),
                                     point_size = 0.25, alpha = 0.65, reverse_y = TRUE,
-                                    color_table = spatial_signature_colors) {
+                                    color_table = spatial_signature_colors,
+                                    by_core = FALSE, core_columns = 3,
+                                    core_column = "plate_core_id",
+                                    endotype_column = "endotype") {
   available_images <- SeuratObject::Images(seurat)
   if (!length(images) || !all(images %in% available_images)) {
     stop("Select at least one spatial image present in the Seurat object.")
@@ -84,24 +112,114 @@ plot_spatial_signatures <- function(seurat, signatures = spatial_signatures,
             call. = FALSE)
   }
 
+  if (by_core) {
+    transcripts <- zoom_signature_cores(transcripts, seurat, unique(images), core_column)
+  }
   legend_types <- intersect(c(cell_types, "Shared"), transcripts$assigned_type)
   colors <- color_table[legend_types]
-  plot <- ggplot2::ggplot(transcripts, ggplot2::aes(x, y, colour = assigned_type)) +
-    ggplot2::geom_point(size = point_size, alpha = alpha, show.legend = TRUE) +
+  position <- if (by_core) ggplot2::aes(panel_x, panel_y) else ggplot2::aes(x, y)
+  plot <- ggplot2::ggplot(transcripts, position) +
+    ggplot2::geom_point(ggplot2::aes(colour = assigned_type),
+                        size = point_size, alpha = alpha, show.legend = TRUE) +
     ggplot2::scale_colour_manual(values = colors, limits = names(colors), name = "Cell type") +
     ggplot2::guides(colour = ggplot2::guide_legend(override.aes = list(size = 3, alpha = 1))) +
-    ggplot2::coord_fixed() +
     ggplot2::theme_void()
-  if (length(unique(images)) > 1L) plot <- plot + ggplot2::facet_wrap(~image)
+  if (by_core) {
+    core_ids <- levels(transcripts$plate_core_id)
+    core_labels <- setNames(core_ids, core_ids)
+    metadata <- seurat[[]]
+    if (!is.null(endotype_column) && endotype_column %in% names(metadata)) {
+      endotypes <- split(as.character(metadata[[endotype_column]]), metadata[[core_column]])
+      core_labels[] <- vapply(core_ids, function(core) {
+        values <- trimws(endotypes[[core]])
+        values <- sort(unique(values[!is.na(values) & nzchar(values)]))
+        if (!length(values)) return(core)
+        paste(core, paste(values, collapse = " / "), sep = " · ")
+      }, character(1))
+    }
+
+    plot <- plot +
+      ggplot2::facet_wrap(~plate_core_id, ncol = core_columns, drop = FALSE,
+                          labeller = ggplot2::labeller(plate_core_id = core_labels)) +
+      ggplot2::coord_fixed(xlim = c(-0.54, 0.54), ylim = c(-0.54, 0.54), expand = FALSE) +
+      ggplot2::theme(strip.text = ggplot2::element_text(size = 13, face = "bold",
+                                                       margin = ggplot2::margin(4, 0, 4, 0)))
+  } else {
+    plot <- plot + ggplot2::coord_fixed()
+    if (length(unique(images)) > 1L) plot <- plot + ggplot2::facet_wrap(~image)
+  }
   if (reverse_y) plot <- plot + ggplot2::scale_y_reverse()
   plot
 }
 
+# signature_core_bounds
+# Purpose: Find the rectangle that encloses the cell centroids of each core.
+# Inputs: A centroid table with cell, x, and y columns, and cell metadata with
+#         cell IDs as row names, plus the name of the core column.
+# Returns: A list of x and y ranges named by core ID.
+signature_core_bounds <- function(centroids, metadata, core_column = "plate_core_id") {
+  core_ids <- metadata[centroids$cell, core_column]
+  valid <- is.finite(centroids$x) & is.finite(centroids$y) & !is.na(core_ids)
+  cores <- split(centroids[valid, , drop = FALSE], core_ids[valid], drop = TRUE)
+  lapply(cores, function(core) list(x = range(core$x), y = range(core$y)))
+}
+
+# zoom_signature_cores
+# Purpose: Put transcripts into core panels and zoom each core without stretching it.
+# Inputs: A transcript table with x, y, and image columns, the Seurat object
+#         with its centroids and core metadata, the image names, and core_column.
+# Returns: The cropped transcripts with core IDs and both original and panel coordinates.
+zoom_signature_cores <- function(transcripts, seurat, images, core_column = "plate_core_id") {
+  metadata <- seurat[[]]
+  if (!core_column %in% names(metadata)) {
+    stop("Missing core metadata column: ", core_column)
+  }
+
+  bounds_by_image <- setNames(lapply(images, function(image) {
+    centroids <- SeuratObject::GetTissueCoordinates(seurat[[image]], which = "centroids")
+    signature_core_bounds(centroids, metadata, core_column)
+  }), images)
+  core_ids <- unique(unlist(lapply(bounds_by_image, names), use.names = FALSE))
+
+  cropped <- lapply(images, function(image) {
+    points <- transcripts[which(transcripts$image == image), , drop = FALSE]
+    points$plate_core_id <- rep(NA_character_, nrow(points))
+    points$panel_x <- points$panel_y <- rep(NA_real_, nrow(points))
+    nearest <- rep(Inf, nrow(points))
+    bounds <- bounds_by_image[[image]]
+    for (core in names(bounds)) {
+      box <- bounds[[core]]
+      inside <- which(points$x >= box$x[1] & points$x <= box$x[2] &
+                      points$y >= box$y[1] & points$y <= box$y[2])
+      dx <- points$x[inside] - mean(box$x)
+      dy <- points$y[inside] - mean(box$y)
+      distance <- dx^2 + dy^2
+      # In an overlap, assign the transcript to the nearer box center.
+      take <- distance < nearest[inside]
+      rows <- inside[take]
+      span <- max(diff(box$x), diff(box$y), 1)
+      nearest[rows] <- distance[take]
+      points$plate_core_id[rows] <- core
+      points$panel_x[rows] <- dx[take] / span
+      points$panel_y[rows] <- dy[take] / span
+    }
+    points[!is.na(points$plate_core_id), , drop = FALSE]
+  })
+  points <- dplyr::bind_rows(cropped)
+  if (!nrow(points)) stop("No matching transcripts inside the selected core bounds.")
+  points$plate_core_id <- factor(points$plate_core_id, levels = core_ids)
+  points
+}
+
 # attach_signature_transcripts
-# Purpose: Import Xenium molecules inside the selected cores' centroid bounding boxes.
-# Returns: The Seurat object with a signature transcript layer on each selected image.
+# Purpose: Read Xenium transcript positions and attach them to a Seurat subset.
+# Inputs: A Seurat object with centroids and metadata for plate_column and
+#         core_column, a vector of Xenium folders named by the plate values
+#         (plate_dirs), a named marker list (signatures), and labels (cell_types).
+# Returns: A Seurat object with a molecule layer cropped to the selected cores.
 attach_signature_transcripts <- function(seurat, plate_dirs, signatures = spatial_signatures,
-                                         cell_types = names(signatures), min_qv = 20) {
+                                         cell_types = names(signatures), min_qv = 20,
+                                         plate_column = "plate", core_column = "plate_core_id") {
   unknown <- setdiff(cell_types, names(signatures))
   if (length(unknown)) stop("Unknown signature labels: ", paste(unknown, collapse = ", "))
   genes <- unique(unlist(signatures[cell_types], use.names = FALSE))
@@ -109,8 +227,10 @@ attach_signature_transcripts <- function(seurat, plate_dirs, signatures = spatia
 
   metadata <- seurat[[]]
   images <- SeuratObject::Images(seurat)
-  if (!length(images) || !all(c("plate", "plate_core_id") %in% names(metadata))) {
-    stop("The Seurat subset needs spatial images and plate and plate_core_id metadata.")
+  if (!length(images)) stop("The Seurat subset needs spatial images.")
+  missing_columns <- setdiff(c(plate_column, core_column), names(metadata))
+  if (length(missing_columns)) {
+    stop("Missing metadata columns: ", paste(missing_columns, collapse = ", "))
   }
 
   for (image in images) {
@@ -119,7 +239,7 @@ attach_signature_transcripts <- function(seurat, plate_dirs, signatures = spatia
     centroids <- centroids[centroids$cell %in% rownames(metadata), , drop = FALSE]
     if (!nrow(centroids)) next
 
-    plate <- unique(as.character(metadata[centroids$cell, "plate"]))
+    plate <- unique(as.character(metadata[centroids$cell, plate_column]))
     if (length(plate) != 1L || is.na(plate)) {
       stop("Could not identify one plate for image ", image, ".")
     }
@@ -130,15 +250,13 @@ attach_signature_transcripts <- function(seurat, plate_dirs, signatures = spatia
     path <- file.path(directory, "transcripts.parquet")
     if (!file.exists(path)) stop("Xenium transcript file unavailable: ", path)
 
-    core_ids <- metadata[centroids$cell, "plate_core_id"]
-    valid <- is.finite(centroids$x) & is.finite(centroids$y) & !is.na(core_ids)
-    if (!any(valid)) stop("No finite core centroid coordinates for image ", image, ".")
+    bounds <- signature_core_bounds(centroids, metadata, core_column)
+    if (!length(bounds)) stop("No finite core centroid coordinates for image ", image, ".")
 
     # Query the union of per-core boxes so intervening tissue is left out.
-    cores <- split(centroids[valid, , drop = FALSE], core_ids[valid], drop = TRUE)
-    boxes <- lapply(cores, function(core) {
-      rlang::expr(x_location >= !!min(core$x) & x_location <= !!max(core$x) &
-                  y_location >= !!min(core$y) & y_location <= !!max(core$y))
+    boxes <- lapply(bounds, function(box) {
+      rlang::expr(x_location >= !!box$x[1] & x_location <= !!box$x[2] &
+                  y_location >= !!box$y[1] & y_location <= !!box$y[2])
     })
     inside <- Reduce(function(left, right) rlang::expr((!!left) | (!!right)), boxes)
     points <- arrow::open_dataset(path, format = "parquet") |>
@@ -234,41 +352,65 @@ spatial_signatures <- list(
   )
 )
 
-# Warm vascular hues and cool immune hues, with a distinct color per signature.
+# Bright warm hues for vascular markers and bright cool hues for immune markers.
 spatial_signature_colors <- c(
-  REVs = "#8F2344",
-  cBEC_1 = "#D65A22",
-  Endothelial_Cells = "#D64A8C",
-  Macrophage_senescent = "#173B75",
-  Microglia_LipoDAM_1 = "#2866BC",
-  Microglia_LipoDAM_2 = "#1A92B4",
-  Neutrophiles = "#007D79",
-  NK = "#544AA0",
-  gdT = "#7653B5",
-  TEX = "#5E83A5",
+  REVs = "#E83B57",
+  cBEC_1 = "#F17819",
+  Endothelial_Cells = "#E032A7",
+  Macrophage_senescent = "#0866EF",
+  Microglia_LipoDAM_1 = "#00A7DD",
+  Microglia_LipoDAM_2 = "#00ACA4",
+  Neutrophiles = "#00A36B",
+  NK = "#7655F0",
+  gdT = "#A337DE",
+  TEX = "#227FA7",
   Shared = "#767676"
 )
 
-# Run the selected-core plot when this file is executed with Rscript.
-if (sys.nframe() == 0L) {
-  seurat <- qs_read("data/xenium_processed.qs2")
-  keep <- c("Plate2_31", "Plate2_21", "Plate2_39", "Plate1_31", "Plate1_34")
-  missing_cores <- setdiff(keep, seurat$plate_core_id)
-  if (length(missing_cores)) {
-    stop("Selected cores were not found: ", paste(missing_cores, collapse = ", "))
-  }
-  seurat_filtered <- subset(seurat, subset = plate_core_id %in% keep)
+# Example usage
+# Run these lines from the project root in an interactive R session.
+# source("scripts/analysis/spatial_signatures.R")
+# seurat <- qs2::qs_read("data/xenium_processed.qs2")
+# plate_dirs <- c(Plate1 = "/path/to/Plate1", Plate2 = "/path/to/Plate2")
+# keep <- c("Plate1_31", "Plate2_31")
+# Change these strings to the equivalent column names in your object.
+# plate_column <- "plate"
+# core_column <- "plate_core_id"
+# endotype_column <- "endotype"
+# metadata <- seurat[[]]
+# cells <- rownames(metadata)[metadata[[core_column]] %in% keep]
+# seurat_filtered <- subset(seurat, cells = cells)
+#
+# Supply your own markers here, or use signatures <- spatial_signatures.
+# signatures <- list(Vascular = c("CLDN5", "VWF"), Macrophage = c("ANXA1", "PLIN2"))
+# cell_types <- c("Vascular", "Macrophage")
+# seurat_filtered <- attach_signature_transcripts(
+#   seurat_filtered, plate_dirs, signatures, cell_types,
+#   plate_column = plate_column, core_column = core_column
+# )
+# p <- plot_spatial_signatures(
+#   seurat_filtered, signatures, cell_types, by_core = TRUE,
+#   core_column = core_column, endotype_column = endotype_column,
+#   color_table = c(Vascular = "#E83B57", Macrophage = "#0866EF")
+# )
+# print(p)
+# ggplot2::ggsave("spatial_signatures.png", p, width = 10, height = 6, dpi = 300)
 
-  # Set XENIUM_PLATE1_DIR to the Plate 1 output folder before running.
-  plate_dirs <- c(
-    Plate1 = Sys.getenv("XENIUM_PLATE1_DIR","/mnt/storage-data0/federico.tenedini/data/spatial/xenium_Pl1/Plate1"),
-    Plate2 = Sys.getenv("XENIUM_PLATE2_DIR","/mnt/storage-data0/federico.tenedini/data/spatial/xenium_Pl2/Plate2"))
-  cell_types <- names(spatial_signatures)
-  seurat_filtered <- attach_signature_transcripts(seurat_filtered, plate_dirs,
-                                                  spatial_signatures, cell_types)
-  plot <- plot_spatial_signatures(seurat_filtered, spatial_signatures, cell_types)
 
-  dir.create("img/descriptive", recursive = TRUE, showWarnings = FALSE)
-  ggplot2::ggsave("img/descriptive/spatial_signatures.png", plot,
-                  width = 12, height = 7, dpi = 300)
-}
+seurat <- qs_read("data/xenium_processed.qs2")
+keep <- c("Plate2_31","Plate2_21","Plate2_39","Plate1_31","Plate1_34") #all CM2
+seurat_filtered <- subset(seurat, subset = plate_core_id %in% keep)
+
+plate_dirs <- c(
+  Plate1 = Sys.getenv("XENIUM_PLATE1_DIR","/mnt/storage-data0/federico.tenedini/data/spatial/xenium_Pl1/Plate1"),
+  Plate2 = Sys.getenv("XENIUM_PLATE2_DIR","/mnt/storage-data0/federico.tenedini/data/spatial/xenium_Pl2/Plate2")
+)
+cell_types <- names(spatial_signatures)
+seurat_filtered <- attach_signature_transcripts(seurat_filtered, plate_dirs,spatial_signatures, cell_types)
+p <- plot_spatial_signatures(seurat_filtered, spatial_signatures, cell_types = c("Macrophage_senescent","REVs"),
+ by_core = TRUE, point_size = 0.05)
+
+on_top <- "Macrophage_senescent"
+p$data <- p$data[order(p$data$assigned_type == on_top), , drop = FALSE]
+
+p

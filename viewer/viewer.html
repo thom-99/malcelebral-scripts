@@ -6,69 +6,137 @@
 <style>
 * { box-sizing: border-box }
 [hidden] { display: none !important }
-body { margin: 0; background: #10191c; color: #e9f1ef; font: 14px system-ui, sans-serif }
-main { display: grid; grid-template-columns: minmax(0, 1fr) 315px; height: 100dvh }
-section { min-width: 0; min-height: 0; position: relative; background: #080d10 }
-canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair }
-aside { overflow: auto; padding: 18px; border-left: 1px solid #304248 }
-h1 { margin: 0 0 4px; font-size: 19px; overflow-wrap: anywhere }
-small, #identity, #status, #query { color: #b7ccc8 }
-fieldset { margin: 16px 0; padding: 10px; border: 1px solid #304248; border-radius: 6px }
-legend { padding: 0 6px; font-weight: 650 }
-label { display: block; margin: 5px 0 }
-input, button, select { font: inherit; max-width: 100%; color-scheme: dark; accent-color: #70dcba }
-select, button, input[type=search], input[type=text] {
-  color: inherit; background: #203036; border: 1px solid #486068; border-radius: 4px; padding: 5px 7px
+body { margin: 0; background: #141a1d; color: #edf2f2; font: 14px/1.45 system-ui, sans-serif }
+.toolbar {
+  min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px;
+  padding: 12px 18px; border-bottom: 1px solid #293236;
 }
-button { cursor: pointer; margin: 3px 4px 3px 0 }
-input[type=range] { width: 100px; vertical-align: middle }
-input[type=color] { width: 26px; height: 21px; padding: 0 }
-output { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 }
-#genes { max-height: 155px; overflow: auto }
-.gene { display: flex; gap: 7px; align-items: center }
-.gene label { flex: 1; overflow-wrap: anywhere }
-#nav { position: absolute; top: 8px; left: 10px }
-#nav small { background: #10191c; padding: 3px }
-@media (max-width: 680px) { main { grid-template-columns: 1fr; grid-template-rows: 58dvh auto; height: auto } }
+.title { min-width: 0; flex: 1 1 210px }
+h1 { margin: 0; font-size: 17px; overflow-wrap: anywhere }
+#identity, #status, small { color: #aebec1 }
+#identity, #status { font-size: 12px; overflow-wrap: anywhere }
+.image-controls { flex: 0 1 345px; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px }
+main { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100dvh }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr) 272px; min-height: 0 }
+.viewport { min-width: 0; min-height: 0; position: relative; background: #080d10 }
+canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab }
+canvas[data-drawing] { cursor: crosshair }
+canvas:active { cursor: grabbing }
+canvas[data-drawing]:active { cursor: crosshair }
+aside { overflow: auto; min-width: 0; border-left: 1px solid #293236 }
+.panel { padding: 15px 16px; border-bottom: 1px solid #293236 }
+h2 { font-size: 13px; margin: 0 0 9px; font-weight: 650 }
+label { display: block; margin: 6px 0 }
+.image-controls label { display: inline-flex; align-items: center; gap: 7px; margin: 0 }
+input, button, select { font: inherit; max-width: 100%; color-scheme: dark; accent-color: #8de0c1 }
+select, button, input[type=search], input[type=text] {
+  color: inherit; background: #20292d; border: 1px solid #3b494e; border-radius: 6px; padding: 6px 9px;
+}
+button, summary { cursor: pointer }
+button:hover { background: #2b383e }
+button[aria-pressed=true] { border-color: #8de0c1; color: #b2f3dd }
+button:disabled { opacity: .5; cursor: default }
+:focus-visible { outline: 2px solid #8de0c1; outline-offset: 2px }
+#open { color: #0c2620; background: #9de7cc; border-color: #9de7cc; font-weight: 650 }
+#open:hover { background: #bdffea }
+input[type=range] { width: 95px; vertical-align: middle }
+input[type=color] { width: 23px; height: 22px; background: transparent; padding: 2px; border: 0; cursor: pointer }
+input[type=color]::-webkit-color-swatch-wrapper { padding: 0 }
+input[type=color]::-webkit-color-swatch { border: 0; border-radius: 4px }
+input[type=color]::-moz-color-swatch { border: 0; border-radius: 4px }
+input[type=search], input[type=text] { width: 100% }
+output { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin: 5px 0 0 }
+#status { margin: 0; width: 100% }
+#genes { max-height: 180px; overflow: auto }
+#genes:empty { display: none }
+.gene { display: flex; justify-content: space-between; gap: 7px; align-items: center }
+.gene label { flex: 1; margin: 2px 0; overflow-wrap: anywhere }
+.actions { display: flex; flex-wrap: wrap; gap: 6px }
+#region-hint { display: block; margin-top: 6px }
+#region-results .actions { margin-top: 8px }
+#nav {
+  position: absolute; top: 10px; left: 10px; right: 10px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; pointer-events: none;
+}
+#nav button { pointer-events: auto }
+#position { margin-left: auto; background: #141a1d; border-radius: 4px; padding: 3px 6px }
+details > summary { font-weight: 650 }
+fieldset { margin: 12px 0 0; padding: 0; border: 0; min-width: 0 }
+legend { padding: 0; font-weight: 650 }
+#mapping { display: block; margin-top: 10px }
+@media (max-width: 680px) {
+  main { height: auto }
+  .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: 56dvh auto }
+  aside { border-left: 0; border-top: 1px solid #293236 }
+}
 </style>
 <main>
-  <section aria-label="Microscopy and overlays">
-    <canvas id="view" aria-label="Core image"></canvas>
-    <div id="nav"><button id="reset">Fit core</button><button id="native">1:1</button><small id="position"></small></div>
-  </section>
-  <aside>
-    <h1 id="core"></h1><div id="identity"></div>
-    <fieldset><legend>Microscopy</legend>
-      <label id="file-label">Open the matching TIFF <input id="file" type="file" accept=".tif,.tiff"></label>
-      <output id="status" role="status"></output>
+  <header class="toolbar">
+    <div class="title"><h1 id="core"></h1><div id="identity"></div></div>
+    <div class="image-controls">
+      <button id="open" type="button">Open TIFF</button>
+      <input id="file" type="file" accept=".tif,.tiff" hidden>
       <label>Channel <select id="channel"></select></label>
-      <label>Brightness <input id="brightness" type="range" min="-100" max="100" value="0"></label>
-      <label>Contrast <input id="contrast" type="range" min="0" max="10" step=".1" value="1"></label>
-    </fieldset>
-    <fieldset><legend>Transcripts</legend>
-      <small id="query"></small>
-      <label>Find exported genes <input id="search" type="search"></label>
-      <div id="genes"></div>
-      <label>Point size <input id="size" type="range" min="1" max="8" value="3"></label>
-      <label>Opacity <input id="point-opacity" type="range" min="0" max="1" step=".05" value=".9"></label>
-      <label id="tissue-control" hidden><input id="tissue" type="checkbox"> Tissue ROI only</label>
-      <label><input id="restrict" type="checkbox" disabled> Restrict to cells passing the filter</label>
-    </fieldset>
-    <fieldset><legend>Cell segmentation</legend>
-      <label><input id="outlines" type="checkbox" checked> Show segmentation outlines</label>
-      <label>Opacity <input id="edge-opacity" type="range" min="0" max="1" step=".05" value=".7"></label>
-      <label>Colour by <select id="colour"><option value="">Uniform</option></select></label>
-      <label>Filter by <select id="filter"><option value="">All cells</option></select></label>
-      <label id="filter-control" hidden>Value or numeric range <input id="filter-value" type="text" placeholder="Exact value or min..max"></label>
-      <small id="mapping"></small><output id="cell"></output>
-    </fieldset>
-    <fieldset><legend>Region</legend>
-      <label>Tool <select id="tool"><option value="pan">Pan / inspect</option><option value="rectangle">Rectangle</option><option value="polygon">Polygon</option></select></label>
-      <small>Drag a rectangle, or click polygon vertices and choose Finish polygon.</small>
-      <div><button id="finish" disabled>Finish polygon</button><button id="clear">Clear</button></div>
-      <output id="summary"></output><button id="csv" disabled>Download region CSV</button>
-    </fieldset>
-  </aside>
+      <output id="status" role="status"></output>
+    </div>
+  </header>
+  <div class="workspace">
+    <section class="viewport" aria-label="Microscopy and overlays">
+      <canvas id="view" aria-label="Core image"></canvas>
+      <div id="nav">
+        <button id="reset" title="Fit the whole core">Fit</button><button id="native" title="One image pixel per screen pixel">1:1</button>
+        <small id="position" hidden></small>
+      </div>
+    </section>
+    <aside aria-label="Layers and region controls">
+      <section class="panel">
+        <h2>Layers</h2>
+        <label><input id="outlines" type="checkbox" checked> Cell outlines</label>
+        <small id="query"></small>
+        <label id="search-control" hidden><input id="search" type="search" aria-label="Find a gene" placeholder="Find a gene"></label>
+        <div id="genes"></div>
+      </section>
+      <section class="panel">
+        <h2>Region</h2>
+        <div class="actions">
+          <button id="draw" aria-pressed="false">Draw rectangle</button>
+          <button id="finish" hidden disabled>Finish polygon</button>
+        </div>
+        <small id="region-hint" hidden></small>
+        <div id="region-results" hidden>
+          <output id="summary"></output>
+          <div class="actions"><button id="csv" disabled>Download CSV</button><button id="clear">Clear</button></div>
+        </div>
+      </section>
+      <section class="panel" id="cell-panel" hidden>
+        <h2>Selected cell</h2>
+        <output id="cell"></output>
+      </section>
+      <details class="panel">
+        <summary>More settings</summary>
+        <fieldset><legend>Image</legend>
+          <label>Brightness <input id="brightness" type="range" min="-100" max="100" value="0"></label>
+          <label>Contrast <input id="contrast" type="range" min="0" max="10" step=".1" value="1"></label>
+        </fieldset>
+        <fieldset><legend>Transcripts</legend>
+          <label>Point size <input id="size" type="range" min="1" max="8" value="3"></label>
+          <label>Opacity <input id="point-opacity" type="range" min="0" max="1" step=".05" value=".9"></label>
+          <label id="tissue-control" hidden><input id="tissue" type="checkbox"> Tissue ROI only</label>
+          <label id="restrict-control" hidden><input id="restrict" type="checkbox" disabled> Restrict to cells passing the filter</label>
+        </fieldset>
+        <fieldset><legend>Cell outlines</legend>
+          <label>Opacity <input id="edge-opacity" type="range" min="0" max="1" step=".05" value=".7"></label>
+          <label id="colour-control" hidden>Colour by <select id="colour"><option value="">Uniform</option></select></label>
+          <label id="cell-filter-control" hidden>Filter by <select id="filter"><option value="">All cells</option></select></label>
+          <label id="filter-control" hidden>Value or numeric range <input id="filter-value" type="text" placeholder="Exact value or min..max"></label>
+          <small id="mapping"></small>
+        </fieldset>
+        <fieldset><legend>Region</legend>
+          <button id="polygon" aria-pressed="false">Draw polygon</button>
+        </fieldset>
+      </details>
+    </aside>
+  </div>
 </main>
 <!-- PAYLOAD -->
 <script>
@@ -143,7 +211,7 @@ function initialize() {
   const identity = data.identity;
   let view = {x: 0, y: 0, z: 1};
   let tiff, pixels, decoding, fileToken = 0, imageBuffer;
-  let drag, region, polygon = [], hit = 0, pending = false, autoWhite = 65535;
+  let drag, region, polygon = [], hit = 0, pending = false, autoWhite = 65535, mode = "pan";
   const genes = new Map();
   const palette = ["#4df5bd", "#ff9d59", "#e0a4ff", "#50baff", "#f7e055", "#ff769d"];
   const fields = [...new Set(Object.values(data.metadata).flatMap(Object.keys))]
@@ -167,6 +235,7 @@ function initialize() {
     .filter(Boolean).join(" · ");
   $("status").textContent = "Expected: " + data.image_name;
   $("query").textContent = Object.keys(data.points).length + " exported genes · QV ≥ " + data.min_qv;
+  $("search-control").hidden = Object.keys(data.points).length <= 6;
   $("mapping").textContent = [
     data.cell_mask_verified ? "Verified mask · label 0 is background" : "Candidate mask · inspect outlines and label 0",
     data.mapping.matched + " matched",
@@ -176,6 +245,9 @@ function initialize() {
   ].join(" · ");
   $("tissue-control").hidden = !data.has_tissue;
   $("restrict").disabled = !data.cell_mask_verified;
+  $("restrict-control").hidden = !data.cell_mask_verified;
+  $("colour-control").hidden = !fields.length;
+  $("cell-filter-control").hidden = !fields.length;
   for (const [i, name] of desc.channels.entries()) {
     addOption($("channel"), i, name);
     if (/vimentin/i.test(name)) $("channel").lastElementChild.disabled = true;
@@ -197,7 +269,8 @@ function initialize() {
     colour.type = "color";
     colour.value = palette[index % palette.length];
     colour.setAttribute("aria-label", gene + " colour");
-    label.append(check, " " + gene + " (" + data.points[gene].length / 4 + ")");
+    label.append(check, " " + gene);
+    label.title = (data.points[gene].length / 4).toLocaleString() + " exported molecules";
     entry.append(label, colour);
     $("genes").append(entry);
     genes.set(gene, {entry, check, colour});
@@ -350,7 +423,8 @@ function initialize() {
     centre(width / 2, height / 2, z);
   }
   function centre(x, y, z) {
-    view = {x: canvas.clientWidth / 2 - x * z, y: canvas.clientHeight / 2 - y * z, z};
+    const bounds = canvas.getBoundingClientRect();
+    view = {x: bounds.width / 2 - x * z, y: bounds.height / 2 - y * z, z};
     requestRender();
   }
   const local = event => {
@@ -366,7 +440,31 @@ function initialize() {
                [Math.max(a[0], b[0]), Math.max(a[1], b[1])]],
   });
   $("reset").onclick = fit;
-  $("native").onclick = () => centre(...coreXY([canvas.clientWidth / 2, canvas.clientHeight / 2]), 1 / devicePixelRatio);
+  $("native").onclick = () => {
+    const bounds = canvas.getBoundingClientRect();
+    centre(...coreXY([bounds.width / 2, bounds.height / 2]), 1 / devicePixelRatio);
+  };
+  $("open").onclick = () => $("file").click();
+
+  function setMode(next) {
+    mode = next;
+    drag = null;
+    polygon = [];
+    canvas.toggleAttribute("data-drawing", mode !== "pan");
+    $("draw").setAttribute("aria-pressed", mode === "rectangle");
+    $("polygon").setAttribute("aria-pressed", mode === "polygon");
+    $("finish").hidden = mode !== "polygon";
+    $("finish").disabled = true;
+    $("region-hint").hidden = mode === "pan";
+    $("region-hint").textContent = mode === "rectangle" ? "Drag over the image to select a region." :
+      mode === "polygon" ? "Click the corners on the image, then finish the polygon." : "";
+    requestRender();
+  }
+  $("draw").onclick = () => setMode(mode === "rectangle" ? "pan" : "rectangle");
+  $("polygon").onclick = () => setMode(mode === "polygon" ? "pan" : "polygon");
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && mode !== "pan") setMode("pan");
+  });
   canvas.addEventListener("wheel", event => {
     event.preventDefault();
     const cursor = local(event), [x, y] = coreXY(cursor);
@@ -377,13 +475,14 @@ function initialize() {
   }, {passive: false});
   canvas.onpointerdown = event => {
     if (event.button !== 0 || drag) return;
-    const tool = $("tool").value, pos = local(event);
+    const tool = mode, pos = local(event);
     const point = clipped(coreXY(pos));
     drag = {tool, pos, start: point, current: point, x: view.x, y: view.y, moved: false};
     canvas.setPointerCapture(event.pointerId);
   };
   canvas.onpointermove = event => {
     const pos = local(event), point = coreXY(pos);
+    $("position").hidden = false;
     $("position").textContent = "Plate µm (" + plateXY(point).map(v => v.toFixed(2)).join(", ") + ")";
     if (!drag) return;
     const dx = pos[0] - drag.pos[0], dy = pos[1] - drag.pos[1];
@@ -400,7 +499,10 @@ function initialize() {
     if (drag.tool === "rectangle" && drag.moved) {
       const selected = rectangle(drag.start, clipped(point));
       const [[a, b], [c, d]] = selected.vertices;
-      if (a < c && b < d) region = selected;
+      if (a < c && b < d) {
+        region = selected;
+        setMode("pan");
+      }
     } else if (drag.tool === "polygon" && !drag.moved) {
       polygon.push(clipped(point));
       $("finish").disabled = polygon.length < 3;
@@ -411,16 +513,15 @@ function initialize() {
     update();
   };
   canvas.onpointercancel = () => { drag = null; requestRender(); };
+  canvas.onpointerleave = () => { $("position").hidden = true; };
   $("finish").onclick = () => {
     region = {type: "polygon", vertices: polygon};
-    polygon = [];
-    $("finish").disabled = true;
+    setMode("pan");
     update();
   };
   $("clear").onclick = () => {
     region = null;
-    polygon = [];
-    $("finish").disabled = true;
+    setMode("pan");
     update();
   };
 
@@ -452,6 +553,8 @@ function initialize() {
   }
   function update() {
     $("filter-control").hidden = !$("filter").value;
+    $("region-results").hidden = !region;
+    $("cell-panel").hidden = !hit;
     $("csv").disabled = !region;
     if (hit) {
       const lines = ["Mask label " + hit];

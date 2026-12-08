@@ -20,6 +20,24 @@ import tifffile
 HERE = Path(__file__).parent
 
 
+def json_object(source, context, required):
+    source = source.removeprefix("\ufeff")
+    if not source.strip():
+        raise ValueError(f"{context} is empty. Expected a JSON object with {', '.join(required)}.")
+    try:
+        value = json.loads(source)
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            f"{context} contains invalid JSON at line {error.lineno}, column {error.colno}: {error.msg}."
+        ) from error
+    if not isinstance(value, dict):
+        raise ValueError(f"{context} must be a JSON object.")
+    missing = [key for key in required if key not in value]
+    if missing:
+        raise ValueError(f"{context} is missing required fields: {', '.join(missing)}.")
+    return value
+
+
 def csv_rows(path, required=()):
     with path.open(encoding="utf-8-sig", newline="") as source:
         reader = csv.DictReader(source)
@@ -30,7 +48,8 @@ def csv_rows(path, required=()):
 
 def load_project(path):
     resolve = lambda value: path.parent / value
-    config = json.loads(path.read_text(encoding="utf-8"))
+    config = json_object(path.read_text(encoding="utf-8"), f"Project config {path}",
+                         ("core_manifest", "plates"))
     cores = {}
     for row in csv_rows(resolve(config["core_manifest"]),
                         ("plate", "plate_core_id", "image_path", "cell_mask_path")):
@@ -60,7 +79,13 @@ def load_project(path):
 
 def read_image(path):
     with tifffile.TiffFile(path) as tif:
-        desc = json.loads(tif.pages[0].description)
+        if not len(tif.pages):
+            raise ValueError(f"{path}: TIFF has no image pages.")
+        desc = json_object(
+            tif.pages[0].description,
+            f"TIFF ImageDescription on the first page of {path}",
+            ("axes", "shape", "channels", "scale_um_per_px", "crop_px", "crop_um"),
+        )
         shape = desc["shape"]
         if (desc["axes"] != "CYX" or len(shape) != 3 or
                 any(type(v) is not int or v <= 0 for v in shape) or

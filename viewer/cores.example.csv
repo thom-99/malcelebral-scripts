@@ -1,0 +1,2 @@
+plate,plate_core_id,image_path,core_mask_path,cell_mask_path,cell_mask_verified,tissue_mask_verified
+Plate2,Plate2_Core01,/mnt/storage-data0/federico.tenedini/data/spatial/xenium_Pl2/cores/core_01.tif,/mnt/storage-data0/federico.tenedini/data/spatial/xenium_Pl2/masks/mask_core_01.tif,/mnt/storage-data0/federico.tenedini/data/spatial/xenium_Pl2/masks_cells/mask_cells_core_01.tif,false,false

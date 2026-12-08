@@ -1,0 +1,8 @@
+{
+  "core_manifest": "cores.example.csv",
+  "plates": {
+    "Plate2": {
+      "transcripts_path": "/path/to/plate2/transcripts.parquet"
+    }
+  }
+}

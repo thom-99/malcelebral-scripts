@@ -1,0 +1,601 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Xenium core viewer</title>
+<style>
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; background: #10191c; color: #e9f1ef; font: 14px system-ui, sans-serif }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 315px; height: 100dvh }
+section { min-width: 0; min-height: 0; position: relative; background: #080d10 }
+canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair }
+aside { overflow: auto; padding: 18px; border-left: 1px solid #304248 }
+h1 { margin: 0 0 4px; font-size: 19px; overflow-wrap: anywhere }
+small, #identity, #status, #query { color: #b7ccc8 }
+fieldset { margin: 16px 0; padding: 10px; border: 1px solid #304248; border-radius: 6px }
+legend { padding: 0 6px; font-weight: 650 }
+label { display: block; margin: 5px 0 }
+input, button, select { font: inherit; max-width: 100%; color-scheme: dark; accent-color: #70dcba }
+select, button, input[type=search], input[type=text] {
+  color: inherit; background: #203036; border: 1px solid #486068; border-radius: 4px; padding: 5px 7px
+}
+button { cursor: pointer; margin: 3px 4px 3px 0 }
+input[type=range] { width: 100px; vertical-align: middle }
+input[type=color] { width: 26px; height: 21px; padding: 0 }
+output { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 }
+#genes { max-height: 155px; overflow: auto }
+.gene { display: flex; gap: 7px; align-items: center }
+.gene label { flex: 1; overflow-wrap: anywhere }
+#nav { position: absolute; top: 8px; left: 10px }
+#nav small { background: #10191c; padding: 3px }
+@media (max-width: 680px) { main { grid-template-columns: 1fr; grid-template-rows: 58dvh auto; height: auto } }
+</style>
+<main>
+  <section aria-label="Microscopy and overlays">
+    <canvas id="view" aria-label="Core image"></canvas>
+    <div id="nav"><button id="reset">Fit core</button><button id="native">1:1</button><small id="position"></small></div>
+  </section>
+  <aside>
+    <h1 id="core"></h1><div id="identity"></div>
+    <fieldset><legend>Microscopy</legend>
+      <label id="file-label">Open the matching TIFF <input id="file" type="file" accept=".tif,.tiff"></label>
+      <output id="status" role="status"></output>
+      <label>Channel <select id="channel"></select></label>
+      <label>Brightness <input id="brightness" type="range" min="-100" max="100" value="0"></label>
+      <label>Contrast <input id="contrast" type="range" min="0" max="10" step=".1" value="1"></label>
+    </fieldset>
+    <fieldset><legend>Transcripts</legend>
+      <small id="query"></small>
+      <label>Find exported genes <input id="search" type="search"></label>
+      <div id="genes"></div>
+      <label>Point size <input id="size" type="range" min="1" max="8" value="3"></label>
+      <label>Opacity <input id="point-opacity" type="range" min="0" max="1" step=".05" value=".9"></label>
+      <label id="tissue-control" hidden><input id="tissue" type="checkbox"> Tissue ROI only</label>
+      <label><input id="restrict" type="checkbox" disabled> Restrict to cells passing the filter</label>
+    </fieldset>
+    <fieldset><legend>Cell segmentation</legend>
+      <label><input id="outlines" type="checkbox" checked> Show segmentation outlines</label>
+      <label>Opacity <input id="edge-opacity" type="range" min="0" max="1" step=".05" value=".7"></label>
+      <label>Colour by <select id="colour"><option value="">Uniform</option></select></label>
+      <label>Filter by <select id="filter"><option value="">All cells</option></select></label>
+      <label id="filter-control" hidden>Value or numeric range <input id="filter-value" type="text" placeholder="Exact value or min..max"></label>
+      <small id="mapping"></small><output id="cell"></output>
+    </fieldset>
+    <fieldset><legend>Region</legend>
+      <label>Tool <select id="tool"><option value="pan">Pan / inspect</option><option value="rectangle">Rectangle</option><option value="polygon">Polygon</option></select></label>
+      <small>Drag a rectangle, or click polygon vertices and choose Finish polygon.</small>
+      <div><button id="finish" disabled>Finish polygon</button><button id="clear">Clear</button></div>
+      <output id="summary"></output><button id="csv" disabled>Download region CSV</button>
+    </fieldset>
+  </aside>
+</main>
+<!-- PAYLOAD -->
+<script>
+"use strict";
+/* TIFF_DECODER */
+
+function inRegion(x, y, region) {
+  if (region.type === "rectangle") {
+    const [[left, top], [right, bottom]] = region.vertices;
+    return x >= left && x < right && y >= top && y < bottom;
+  }
+  const vertices = region.vertices;
+  let inside = false;
+  for (let i = 0, j = vertices.length - 1; i < vertices.length; j = i++) {
+    const [a, b] = [vertices[j], vertices[i]];
+    if ((a[1] > y) !== (b[1] > y) && x < a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1])) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function regionCounts(data, genes, region, cellPasses, tissue, restrict) {
+  const cells = Object.keys(data.centroids).filter(label =>
+    cellPasses(label) && inRegion(...data.centroids[label], region));
+  const selected = new Set(cells);
+  const counts = genes.map(gene => {
+    // Per-gene packed tuples: x_core_px, y_core_px, mask_label_at_xy, inside_tissue_roi.
+    const points = data.points[gene];
+    let inROI = 0, assigned = 0;
+    for (let i = 0; i < points.length; i += 4) {
+      const label = points[i + 2];
+      if (tissue && !points[i + 3]) continue;
+      if (selected.has(String(label))) assigned++;
+      if (restrict && (!label || !cellPasses(label))) continue;
+      if (inRegion(points[i], points[i + 1], region)) inROI++;
+    }
+    return [gene, inROI, assigned];
+  });
+  return {cells, counts};
+}
+
+function edgeStart(edges, line) {
+  let low = 0, high = edges.length / 5;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (edges[mid * 5] < line) low = mid + 1;
+    else high = mid;
+  }
+  return low * 5;
+}
+
+function maskLabelAt(edges, x, y, width, height) {
+  if (x < 0 || y < 0 || x >= width || y >= height) return 0;
+  const row = Math.floor(y);
+  for (let i = edgeStart(edges, Math.floor(x) + 1); i < edges.length; i += 5) {
+    if (edges[i + 1] <= row && row < edges[i + 2]) return edges[i + 3];
+  }
+  return 0;
+}
+
+function initialize() {
+  const $ = id => document.getElementById(id);
+  const payload = $("payload");
+  const data = JSON.parse(payload.textContent);
+  payload.remove();
+  const desc = data.description;
+  const [, height, width] = desc.shape;
+  const scale = desc.scale_um_per_px;
+  const [originX, , originY] = desc.crop_px;
+  const canvas = $("view"), ctx = canvas.getContext("2d", {alpha: false});
+  const identity = data.identity;
+  let view = {x: 0, y: 0, z: 1};
+  let tiff, pixels, decoding, fileToken = 0, imageBuffer;
+  let drag, region, polygon = [], hit = 0, pending = false, autoWhite = 65535;
+  const genes = new Map();
+  const palette = ["#4df5bd", "#ff9d59", "#e0a4ff", "#50baff", "#f7e055", "#ff769d"];
+  const fields = [...new Set(Object.values(data.metadata).flatMap(Object.keys))]
+    .filter(field => field !== "seurat_id" && Object.values(data.metadata).some(row => row[field] != null));
+  const numeric = new Map();
+  for (const field of fields) {
+    let low = Infinity, high = -Infinity, allNumbers = true;
+    for (const row of Object.values(data.metadata)) {
+      if (row[field] == null) continue;
+      const value = Number(row[field]);
+      if (!Number.isFinite(value)) { allNumbers = false; break; }
+      low = Math.min(low, value);
+      high = Math.max(high, value);
+    }
+    if (allNumbers && (["Pfal_score1", "percent.mt"].includes(field) ||
+        /^(nCount_|nFeature_)/.test(field))) numeric.set(field, [low, high]);
+  }
+  const addOption = (select, value, text) => select.add(new Option(text, value));
+  $("core").textContent = identity.plate_core_id;
+  $("identity").textContent = [identity.plate, identity.donor_id, identity.brain_area, identity.endotype]
+    .filter(Boolean).join(" · ");
+  $("status").textContent = "Expected: " + data.image_name;
+  $("query").textContent = Object.keys(data.points).length + " exported genes · QV ≥ " + data.min_qv;
+  $("mapping").textContent = [
+    data.cell_mask_verified ? "Verified mask · label 0 is background" : "Candidate mask · inspect outlines and label 0",
+    data.mapping.matched + " matched",
+    data.mapping.outlines_without_metadata + " outlines without metadata",
+    data.mapping.metadata_without_label + " metadata rows without a label",
+    data.mapping.metadata_label_absent_from_mask + " labels absent from mask",
+  ].join(" · ");
+  $("tissue-control").hidden = !data.has_tissue;
+  $("restrict").disabled = !data.cell_mask_verified;
+  for (const [i, name] of desc.channels.entries()) {
+    addOption($("channel"), i, name);
+    if (/vimentin/i.test(name)) $("channel").lastElementChild.disabled = true;
+  }
+  const initial = [...$("channel").options].find(option => option.text === "DAPI" && !option.disabled)
+    || [...$("channel").options].find(option => !option.disabled);
+  if (initial) $("channel").value = initial.value;
+  for (const field of fields) {
+    addOption($("colour"), field, numeric.has(field) ? field + " (metadata)" : field);
+    addOption($("filter"), field, field);
+  }
+  Object.keys(data.points).forEach((gene, index) => {
+    const entry = document.createElement("div");
+    entry.className = "gene";
+    const label = document.createElement("label");
+    const check = document.createElement("input"), colour = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = index < 3;
+    colour.type = "color";
+    colour.value = palette[index % palette.length];
+    colour.setAttribute("aria-label", gene + " colour");
+    label.append(check, " " + gene + " (" + data.points[gene].length / 4 + ")");
+    entry.append(label, colour);
+    $("genes").append(entry);
+    genes.set(gene, {entry, check, colour});
+    check.onchange = update;
+    colour.oninput = requestRender;
+  });
+
+  function activeGenes() {
+    return [...genes].filter(([, state]) => state.check.checked).map(([gene]) => gene);
+  }
+  function cellPasses(label) {
+    const field = $("filter").value, filter = $("filter-value").value;
+    if (!field || filter === "") return true;
+    const value = data.metadata[label]?.[field];
+    if (value == null) return false;
+    if (numeric.has(field) && filter.includes("..")) {
+      const bounds = filter.split("..");
+      return bounds.length === 2 && Number(value) >= (bounds[0] === "" ? -Infinity : Number(bounds[0])) &&
+        Number(value) <= (bounds[1] === "" ? Infinity : Number(bounds[1]));
+    }
+    return value === filter;
+  }
+  function edgeColour(label) {
+    const field = $("colour").value, value = data.metadata[label]?.[field];
+    if (value == null) return "#c0dbd9";
+    if (numeric.has(field)) {
+      const [min, max] = numeric.get(field);
+      const ratio = min === max ? .5 : (Number(value) - min) / (max - min);
+      return "hsl(" + (250 - 220 * ratio) + " 90% 66%)";
+    }
+    let hash = 0;
+    for (const char of value) hash = (Math.imul(31, hash) + char.codePointAt(0)) >>> 0;
+    return "hsl(" + (hash * 137.508 % 360) + " 85% 70%)";
+  }
+  function pointPasses(points, index) {
+    const label = points[index + 2];
+    return (!$("tissue").checked || points[index + 3]) &&
+      (!$("restrict").checked || label && cellPasses(label));
+  }
+  function requestRender() {
+    if (!pending) {
+      pending = true;
+      requestAnimationFrame(render);
+    }
+  }
+  function render() {
+    pending = false;
+    const dpr = devicePixelRatio;
+    const cw = Math.round(canvas.clientWidth * dpr), ch = Math.round(canvas.clientHeight * dpr);
+    if (!cw || !ch) return;
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+      imageBuffer = null;
+    }
+    const {x, y, z} = view;
+    if (pixels) {
+      imageBuffer ??= ctx.createImageData(cw, ch);
+      const rgba = imageBuffer.data;
+      const xp = Int32Array.from({length: cw}, (_, col) => Math.floor(((col + .5) / dpr - x) / z));
+      const contrast = Number($("contrast").value) / autoWhite * 255;
+      const brightness = Number($("brightness").value) * 2.55;
+      for (let row = 0, offset = 0; row < ch; row++) {
+        const py = Math.floor(((row + .5) / dpr - y) / z);
+        for (let col = 0; col < cw; col++, offset += 4) {
+          const value = py >= 0 && py < height && xp[col] >= 0 && xp[col] < width ?
+            pixels[py * width + xp[col]] * contrast + brightness : 8;
+          rgba[offset] = rgba[offset + 1] = rgba[offset + 2] = value;
+          rgba[offset + 3] = 255;
+        }
+      }
+      ctx.putImageData(imageBuffer, 0, 0);
+    } else {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = "#080d10";
+      ctx.fillRect(0, 0, cw, ch);
+    }
+    ctx.setTransform(z * dpr, 0, 0, z * dpr, x * dpr, y * dpr);
+    const left = -x / z, right = (cw / dpr - x) / z;
+    const top = -y / z, bottom = (ch / dpr - y) / z;
+    ctx.strokeStyle = "#476366";
+    ctx.lineWidth = 1 / z;
+    ctx.strokeRect(0, 0, width, height);
+    if ($("outlines").checked) {
+      ctx.globalAlpha = Number($("edge-opacity").value);
+      const paths = new Map();
+      for (const [axis, edges] of data.edges.entries()) {
+        const [low, high, start, end] = axis === 0 ? [top, bottom, left, right] : [left, right, top, bottom];
+        for (let i = edgeStart(edges, low); i < edges.length && edges[i] <= high; i += 5) {
+          const line = edges[i], a = edges[i + 1], b = edges[i + 2];
+          const before = edges[i + 3], after = edges[i + 4];
+          if (a > end || b < start) continue;
+          const first = before && cellPasses(before) ? before : 0;
+          const second = after && cellPasses(after) ? after : 0;
+          if (!first && !second) continue;
+          const colour = hit && (hit === first || hit === second) ? "#fff16a" : edgeColour(first || second);
+          if (!paths.has(colour)) paths.set(colour, new Path2D());
+          const path = paths.get(colour);
+          path.moveTo(axis ? line : a, axis ? a : line);
+          path.lineTo(axis ? line : b, axis ? b : line);
+        }
+      }
+      for (const [colour, path] of paths) {
+        ctx.strokeStyle = colour;
+        ctx.stroke(path);
+      }
+      ctx.globalAlpha = 1;
+    }
+    ctx.globalAlpha = Number($("point-opacity").value);
+    const size = Number($("size").value) / z;
+    for (const gene of activeGenes()) {
+      ctx.fillStyle = genes.get(gene).colour.value;
+      const points = data.points[gene];
+      for (let i = 0; i < points.length; i += 4) {
+        if (points[i] < left || points[i] > right || points[i + 1] < top || points[i + 1] > bottom ||
+            !pointPasses(points, i)) continue;
+        ctx.fillRect(points[i] - size / 2, points[i + 1] - size / 2, size, size);
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = "#ffe078";
+    const selection = drag?.tool === "rectangle" ? rectangle(drag.start, drag.current) : region;
+    if (selection?.type === "rectangle") {
+      const [[a, b], [c, d]] = selection.vertices;
+      ctx.strokeRect(a, b, c - a, d - b);
+    }
+    for (const vertices of [selection?.type === "polygon" ? selection.vertices : [], polygon]) {
+      if (!vertices.length) continue;
+      ctx.beginPath();
+      for (const vertex of vertices) ctx.lineTo(...vertex);
+      if (vertices !== polygon) ctx.closePath();
+      ctx.stroke();
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const available = 105 * scale / z;
+    const unit = 10 ** Math.floor(Math.log10(available));
+    const length = ([5, 2, 1].find(value => value * unit <= available) || 1) * unit;
+    const bar = length / scale * z;
+    ctx.fillStyle = "#10191c";
+    ctx.fillRect(12, ch / dpr - 44, Math.max(75, bar + 16), 32);
+    ctx.fillStyle = "#f4f9f8";
+    ctx.fillRect(20, ch / dpr - 22, bar, 2);
+    ctx.font = "12px system-ui";
+    ctx.fillText(Number(length.toPrecision(3)) + " µm", 20, ch / dpr - 27);
+  }
+
+  function fit() {
+    const z = .96 * Math.min(canvas.clientWidth / width, canvas.clientHeight / height);
+    if (!z) return;
+    centre(width / 2, height / 2, z);
+  }
+  function centre(x, y, z) {
+    view = {x: canvas.clientWidth / 2 - x * z, y: canvas.clientHeight / 2 - y * z, z};
+    requestRender();
+  }
+  const local = event => {
+    const bounds = canvas.getBoundingClientRect();
+    return [event.clientX - bounds.left, event.clientY - bounds.top];
+  };
+  const coreXY = ([x, y]) => [(x - view.x) / view.z, (y - view.y) / view.z];
+  const clipped = ([x, y]) => [Math.max(0, Math.min(width, x)), Math.max(0, Math.min(height, y))];
+  const plateXY = ([x, y]) => [(x + originX) * scale, (y + originY) * scale];
+  const rectangle = (a, b) => ({
+    type: "rectangle",
+    vertices: [[Math.min(a[0], b[0]), Math.min(a[1], b[1])],
+               [Math.max(a[0], b[0]), Math.max(a[1], b[1])]],
+  });
+  $("reset").onclick = fit;
+  $("native").onclick = () => centre(...coreXY([canvas.clientWidth / 2, canvas.clientHeight / 2]), 1 / devicePixelRatio);
+  canvas.addEventListener("wheel", event => {
+    event.preventDefault();
+    const cursor = local(event), [x, y] = coreXY(cursor);
+    const fitScale = Math.min(canvas.clientWidth / width, canvas.clientHeight / height);
+    const z = Math.max(fitScale / 3, Math.min(40, view.z * Math.exp(-event.deltaY * .0015)));
+    view = {x: cursor[0] - x * z, y: cursor[1] - y * z, z};
+    requestRender();
+  }, {passive: false});
+  canvas.onpointerdown = event => {
+    if (event.button !== 0 || drag) return;
+    const tool = $("tool").value, pos = local(event);
+    const point = clipped(coreXY(pos));
+    drag = {tool, pos, start: point, current: point, x: view.x, y: view.y, moved: false};
+    canvas.setPointerCapture(event.pointerId);
+  };
+  canvas.onpointermove = event => {
+    const pos = local(event), point = coreXY(pos);
+    $("position").textContent = "Plate µm (" + plateXY(point).map(v => v.toFixed(2)).join(", ") + ")";
+    if (!drag) return;
+    const dx = pos[0] - drag.pos[0], dy = pos[1] - drag.pos[1];
+    drag.moved ||= Math.hypot(dx, dy) > 3;
+    if (drag.tool === "pan" && drag.moved) {
+      view.x = drag.x + dx;
+      view.y = drag.y + dy;
+    } else if (drag.tool === "rectangle") drag.current = clipped(point);
+    requestRender();
+  };
+  canvas.onpointerup = event => {
+    if (!drag) return;
+    const point = coreXY(local(event));
+    if (drag.tool === "rectangle" && drag.moved) {
+      const selected = rectangle(drag.start, clipped(point));
+      const [[a, b], [c, d]] = selected.vertices;
+      if (a < c && b < d) region = selected;
+    } else if (drag.tool === "polygon" && !drag.moved) {
+      polygon.push(clipped(point));
+      $("finish").disabled = polygon.length < 3;
+    } else if (drag.tool === "pan" && !drag.moved) {
+      hit = maskLabelAt(data.edges[1], ...point, width, height);
+    }
+    drag = null;
+    update();
+  };
+  canvas.onpointercancel = () => { drag = null; requestRender(); };
+  $("finish").onclick = () => {
+    region = {type: "polygon", vertices: polygon};
+    polygon = [];
+    $("finish").disabled = true;
+    update();
+  };
+  $("clear").onclick = () => {
+    region = null;
+    polygon = [];
+    $("finish").disabled = true;
+    update();
+  };
+
+  function summary() {
+    return regionCounts(data, activeGenes(), region, cellPasses, $("tissue").checked, $("restrict").checked);
+  }
+  function composition(cells) {
+    const groups = new Map();
+    for (const label of cells) {
+      const type = data.metadata[label]?.cell_type || "Unannotated";
+      groups.set(type, (groups.get(type) || 0) + 1);
+    }
+    return [...groups];
+  }
+  function densityArea() {
+    if ($("restrict").checked || region.type !== "rectangle") return null;
+    const [[x0, y0], [x1, y1]] = region.vertices;
+    let pixelsInArea = (x1 - x0) * (y1 - y0);
+    if ($("tissue").checked) {
+      pixelsInArea = 0;
+      const spans = data.tissue_spans;
+      for (let i = 0; i < spans.length && spans[i] < y1; i += 3) {
+        const overlapY = Math.max(0, Math.min(y1, spans[i] + 1) - Math.max(y0, spans[i]));
+        const overlapX = Math.max(0, Math.min(x1, spans[i + 2]) - Math.max(x0, spans[i + 1]));
+        pixelsInArea += overlapX * overlapY;
+      }
+    }
+    return pixelsInArea * scale ** 2 / 1e6;
+  }
+  function update() {
+    $("filter-control").hidden = !$("filter").value;
+    $("csv").disabled = !region;
+    if (hit) {
+      const lines = ["Mask label " + hit];
+      for (const [key, value] of Object.entries(data.metadata[hit] || {})) {
+        if (value != null) lines.push(key + " · " + value);
+      }
+      if (!data.metadata[hit]) lines.push("Unannotated");
+      if (data.cell_mask_verified) {
+        lines.push("Selected-gene counts by 2D mask membership");
+        for (const gene of activeGenes()) {
+          let count = 0;
+          const points = data.points[gene];
+          for (let i = 0; i < points.length; i += 4) if (points[i + 2] === hit) count++;
+          lines.push(gene + " · " + count);
+        }
+      }
+      $("cell").textContent = lines.join("\n");
+    } else $("cell").textContent = "";
+    if (region) {
+      const {cells, counts} = summary();
+      const area = densityArea();
+      const lines = [cells.length + " cells selected by segmentation centroid",
+        $("tissue").checked ? "Validated tissue restriction active" : "Crop-wide transcript query",
+        "Transcript coordinates in region" + ($("restrict").checked ? " · passing cells only" : " · includes background")];
+      for (const [gene, inROI, assigned] of counts) {
+        lines.push(gene + " · " + inROI + " in region" +
+          (data.cell_mask_verified ? " · " + assigned + " in selected cells (2D mask)" : "") +
+          (area ? " · " + (inROI / area).toPrecision(4) +
+            ($("tissue").checked ? " / mm² of tissue within rectangle" : " / mm² of rectangle") : ""));
+      }
+      for (const [type, count] of composition(cells)) {
+        lines.push(type + " · " + count + "/" + cells.length + " (" + (100 * count / cells.length).toFixed(1) + "%)");
+      }
+      $("summary").textContent = lines.join("\n");
+    } else $("summary").textContent = "";
+    requestRender();
+  }
+  $("csv").onclick = () => {
+    if (!region) return;
+    const {cells, counts} = summary();
+    const area = densityArea();
+    const context = [identity.plate_core_id, identity.plate, identity.donor_id, identity.brain_area, identity.endotype,
+      data.min_qv, JSON.stringify(activeGenes()), $("filter").value, $("filter-value").value,
+      $("tissue").checked, $("restrict").checked, region.type, JSON.stringify(region.vertices),
+      JSON.stringify(region.vertices.map(plateXY)), area ?? "", data.cell_mask_verified];
+    const rows = [["plate_core_id", "plate", "donor_id", "brain_area", "endotype", "min_qv",
+      "queried_genes", "cell_filter_field", "cell_filter_value", "tissue_only", "transcripts_in_passing_cells_only",
+      "region_type", "region_vertices_core_px", "region_vertices_plate_um", "density_area_mm2", "verified_cell_mask",
+      "row_type", "gene", "transcripts_by_xy", "transcripts_in_centroid_selected_cells_by_2d_mask",
+      "transcripts_by_xy_per_mm2", "mask_label", "seurat_id", "cell_type", "cell_type_count", "cell_type_denominator"]];
+    for (const [gene, byXY, byCell] of counts) rows.push([...context, "gene", gene, byXY,
+      data.cell_mask_verified ? byCell : "", area ? byXY / area : "", "", "", "", "", ""]);
+    for (const label of cells) rows.push([...context, "centroid_selected_cell", "", "", "", "",
+      label, data.metadata[label]?.seurat_id ?? "", data.metadata[label]?.cell_type ?? "Unannotated", "", ""]);
+    for (const [type, count] of composition(cells)) {
+      rows.push([...context, "composition", "", "", "", "", "", "", type, count, cells.length]);
+    }
+    if (rows.length === 1) rows.push([...context, "region", "", "", "", "", "", "", "", "", ""]);
+    const quote = value => '"' + String(value).replaceAll('"', '""') + '"';
+    const uri = URL.createObjectURL(new Blob([rows.map(row => row.map(quote).join(",")).join("\r\n")], {type: "text/csv"}));
+    const link = document.createElement("a");
+    link.href = uri;
+    link.download = "xenium-region.csv";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(uri), 1000);
+  };
+
+  $("search").oninput = () => {
+    const search = $("search").value.toLowerCase();
+    for (const [gene, state] of genes) state.entry.hidden = !gene.toLowerCase().includes(search);
+  };
+  for (const id of ["brightness", "contrast", "size", "point-opacity", "edge-opacity", "outlines", "colour"]) {
+    $(id).oninput = requestRender;
+  }
+  for (const id of ["filter", "filter-value", "tissue", "restrict"]) $(id).oninput = update;
+
+  async function loadChannel() {
+    if (!tiff || !$("channel").value) return;
+    decoding?.abort();
+    const controller = new AbortController();
+    decoding = controller;
+    pixels = null;
+    requestRender();
+    const start = performance.now();
+    $("status").textContent = "Decoding " + $("channel").selectedOptions[0].text + "…";
+    try {
+      const decoded = await decodeTiffChannel(tiff, Number($("channel").value), controller.signal);
+      if (controller.signal.aborted) return;
+      const stride = Math.max(1, Math.floor(decoded.length / 25000));
+      const sample = [];
+      for (let i = 0; i < decoded.length; i += stride) sample.push(decoded[i]);
+      sample.sort((a, b) => a - b);
+      autoWhite = Math.max(1, sample[Math.floor((sample.length - 1) * .995)]);
+      pixels = decoded;
+      $("status").textContent = $("channel").selectedOptions[0].text + " · " + width + " × " + height +
+        " px · " + ((performance.now() - start) / 1000).toFixed(2) + " s decode · " +
+        (pixels.byteLength / 1e6).toFixed(1) + " MB channel buffer";
+      requestRender();
+    } catch (error) {
+      if (!controller.signal.aborted) $("status").textContent = error.message;
+    }
+  }
+  async function loadFile(blob) {
+    const token = ++fileToken;
+    decoding?.abort();
+    tiff = pixels = null;
+    requestRender();
+    $("status").textContent = "Checking TIFF calibration…";
+    try {
+      const candidate = await openTiff(blob);
+      verifyTiff(candidate, desc);
+      if (data.sha256) {
+        $("status").textContent = "Verifying TIFF SHA-256…";
+        const bytes = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+        const digest = Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, "0")).join("");
+        if (digest !== data.sha256) throw Error("TIFF SHA-256 differs from the exported core");
+      }
+      if (token !== fileToken) return;
+      tiff = candidate;
+      await loadChannel();
+    } catch (error) {
+      if (token === fileToken) $("status").textContent = "TIFF error · " + error.message;
+    }
+  }
+  $("file").onchange = () => {
+    const file = $("file").files[0];
+    if (file) void loadFile(file);
+  };
+  $("channel").onchange = loadChannel;
+  new ResizeObserver(requestRender).observe(canvas);
+  fit();
+  const embedded = $("embedded");
+  if (embedded) {
+    const encoded = embedded.textContent;
+    const parts = [];
+    for (let i = 0; i < encoded.length; i += 1024 * 1024) {
+      const text = atob(encoded.slice(i, i + 1024 * 1024));
+      parts.push(Uint8Array.from(text, char => char.charCodeAt(0)));
+    }
+    embedded.remove();
+    void loadFile(new Blob(parts, {type: "image/tiff"}));
+  }
+}
+
+initialize();
+</script>
+</html>

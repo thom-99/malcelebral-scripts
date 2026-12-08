@@ -52,6 +52,8 @@ output { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin:
 .gene { display: flex; justify-content: space-between; gap: 7px; align-items: center }
 .gene label { flex: 1; margin: 2px 0; overflow-wrap: anywhere }
 .actions { display: flex; flex-wrap: wrap; gap: 6px }
+.gene-actions { margin: 6px 0 4px; font-size: 12px }
+.gene-actions button { padding: 3px 7px }
 #region-hint { display: block; margin-top: 6px }
 #region-results .actions { margin-top: 8px }
 #nav {
@@ -94,6 +96,10 @@ legend { padding: 0; font-weight: 650 }
         <label><input id="outlines" type="checkbox" checked> Cell outlines</label>
         <small id="query"></small>
         <label id="search-control" hidden><input id="search" type="search" aria-label="Find a gene" placeholder="Find a gene"></label>
+        <div class="actions gene-actions" id="gene-actions" hidden>
+          <button id="select-genes">Select all</button>
+          <button id="deselect-genes">Deselect all</button>
+        </div>
         <div id="genes"></div>
       </section>
       <section class="panel">
@@ -277,9 +283,22 @@ function initialize() {
     check.onchange = update;
     colour.oninput = requestRender;
   });
+  $("gene-actions").hidden = !genes.size;
+  $("select-genes").onclick = () => setGenes(true);
+  $("deselect-genes").onclick = () => setGenes(false);
+  updateGeneButtons();
 
   function activeGenes() {
     return [...genes].filter(([, state]) => state.check.checked).map(([gene]) => gene);
+  }
+  function setGenes(checked) {
+    for (const {check} of genes.values()) check.checked = checked;
+    update();
+  }
+  function updateGeneButtons() {
+    const activeCount = activeGenes().length;
+    $("select-genes").disabled = activeCount === genes.size;
+    $("deselect-genes").disabled = activeCount === 0;
   }
   function cellPasses(label) {
     const field = $("filter").value, filter = $("filter-value").value;
@@ -552,6 +571,7 @@ function initialize() {
     return pixelsInArea * scale ** 2 / 1e6;
   }
   function update() {
+    updateGeneButtons();
     $("filter-control").hidden = !$("filter").value;
     $("region-results").hidden = !region;
     $("cell-panel").hidden = !hit;
